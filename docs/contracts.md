@@ -14,9 +14,14 @@ Firestore `Timestamp` (TTL policies require it).
 Create (non-anonymous user only) with exactly these keys:
 `ownerId` (= auth uid), `title` (1–100 chars), `createdAt` (serverTimestamp), `playerLanguage`
 ("he" | "en"), `settings` (GameSettings), `printLayout` (PrintLayout), optional `customPatterns`
-(Pattern[] with `cells`, max 20). Never `contentLocked` / `clonedFrom` (Functions only).
+(Pattern[] with `cells`, max 20), optional `logo` (image folder `users/{uid}/images/{imageId}`, shown on
+the projector; never printed). Never `contentLocked` / `clonedFrom` / `currentSessionId` /
+`roundDefaults` (Functions only: `startRound` sets `currentSessionId`, the round the projector
+follows; `startRound` and `endRound` save the round's options as `roundDefaults`
+`{ medium, mode, verification, patternIds, boardsPerPlayer, autoMark, onWin, autoDrawIntervalSec }`,
+which prefill the next round).
 
-Owner updates may change only `title`, `playerLanguage`, `settings`, `printLayout`, `customPatterns`.
+Owner updates may change only `title`, `playerLanguage`, `settings`, `printLayout`, `customPatterns`, `logo`.
 Once `contentLocked == true`: `settings.rows`, `settings.cols`, `settings.boardsPerSheet`,
 `settings.freeSpace.enabled/row/col` are frozen (`settings.freeSpace.content` stays editable — it only
 affects display/print). No client delete (use `deleteGame`).
@@ -31,7 +36,13 @@ screens) and `print.webp` (≈1200 px, printing). Text ≤ 200 chars.
 
 Sheet doc ID = zero-padded serial (`formatSerial`), board ID = `boardId(serial, slot)`.
 
-### `games/{g}/members/{uid}` — Functions only. `{ sessions: { [sessionId]: "player" | "display" }, expireAt? }`
+### `games/{g}/members/{uid}` — Functions only. `{ sessions: { [sessionId]: "player" | "display" }, display?: true, expireAt? }`
+
+`display: true` is a game-wide display (a redeemed display link): it reads every round of the game
+like a round display, and ending a round does not stamp its `expireAt` (set at redemption,
+`LIMITS.displayMemberDays`).
+
+### `games/{g}/private/display` — Functions only, never client-readable. `{ tokenHash, expiresAt (ms), used }`
 
 ### `games/{g}/sessions/{sessionId}` — see `Session` type
 
@@ -54,7 +65,7 @@ Owner client may update only: `status` (lobby→live, live→paused, paused→li
 Serials inside a round (`assignments` keys, `players.sheets`, `players.marks` keys, `claims.serial`,
 `winners.serial`) are zero-padded strings.
 
-- `private/drawState` `{ remaining: string[], expireAt? }`, `private/display` `{ tokenHash, expiresAt (ms), used: boolean, expireAt? }` — never client-readable.
+- `private/drawState` `{ remaining: string[], expireAt? }` — never client-readable.
 - `players/{uid}` `{ name, sheets, marks, waitingForSheets (number), joinedAt, expireAt? }`.
   Player client may update only `name` (1–30) and `marks` (keys ⊆ own `sheets`, values arrays of
   cell indices). Owner client may update only `name`.
@@ -67,8 +78,8 @@ Serials inside a round (`assignments` keys, `players.sheets`, `players.marks` ke
 
 - Owner: everything under their game.
 - Member (`members/{uid}` exists): game doc, items, sheets, boards; a session only if
-  `members/{uid}.sessions[sessionId]` is set; players: only their own doc, or all if they are a
-  display of that session; claims: own (or all if display).
+  `members/{uid}.sessions[sessionId]` is set (or `display` is true); players: only their own doc, or
+  all if they are a display of that session or the game; claims: own (or all if display).
 
 ## Storage
 
@@ -135,8 +146,12 @@ the grid), only text inside cells uses `dir="auto"`.
 
 ## Live round flow notes
 
-- `startRound` returns `displayToken`; the console keeps it in sessionStorage. "Copy display link"
-  calls `createDisplayLink` (tokens are single-use) and copies `${origin}/display/${token}`.
+- "Copy display link" (console and Rounds tab) calls `createDisplayLink({ gameId })` (tokens are
+  single-use, `<gameId>.<secret>`) and copies `${origin}/display/${token}`. The display then opens
+  `/present/:gameId`, which follows `game.currentSessionId` across rounds.
+- Projector sounds: `/sounds/{spin,win,wrong}.mp3`, toggled on the projector (localStorage
+  `bingo:projectorSound`). A presentation clicker's PageDown draws, in the console and on an
+  owner's projector.
 - The player app remembers its last joined round per game in localStorage key
   `bingo:lastRound:{gameId}` = `{ sessionId }` (used by `/s/:gameId/:serial`).
 - Auto-draw: the console calls `draw` with `auto: true` when `Date.now() >= autoDraw.nextDrawAt`;

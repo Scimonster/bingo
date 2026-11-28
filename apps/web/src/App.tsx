@@ -27,6 +27,7 @@ export function App() {
         <Route path="/games/:gameId" element={<GameHub />} />
         <Route path="/games/:gameId/rounds/:sessionId" element={<HostConsole />} />
         <Route path="/admin" element={<AdminPanel />} />
+        <Route path="/present/:gameId" element={<Projector />} />
         <Route path="/present/:gameId/:sessionId" element={<Projector />} />
         <Route path="/display/:token" element={<DisplayRedeem />} />
         <Route path="/join" element={<Join />} />

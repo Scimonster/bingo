@@ -58,12 +58,17 @@ service cloud.firestore {
       return get(memberPath(g)).data.sessions.get(s, null);
     }
 
+    // A game-wide display (projector link): follows every round of the game.
+    function isGameDisplay(g) {
+      return get(memberPath(g)).data.get('display', false) == true;
+    }
+
     function isRoundMember(g, s) {
-      return isMember(g) && roundRole(g, s) in ['player', 'display'];
+      return isMember(g) && (roundRole(g, s) in ['player', 'display'] || isGameDisplay(g));
     }
 
     function isDisplay(g, s) {
-      return isMember(g) && roundRole(g, s) == 'display';
+      return isMember(g) && (roundRole(g, s) == 'display' || isGameDisplay(g));
     }
 
     // Keys changed by an update.
@@ -204,7 +209,8 @@ service cloud.firestore {
         && (!('playerLanguage' in keys) || validLanguage(d.playerLanguage))
         && (!('settings' in keys) || validSettings(d.settings))
         && (!('printLayout' in keys) || validPrintLayout(d.printLayout))
-        && (!('customPatterns' in keys) || validCustomPatterns(d.customPatterns));
+        && (!('customPatterns' in keys) || validCustomPatterns(d.customPatterns))
+        && (!('logo' in keys) || !('logo' in d) || validStoragePath(d.logo));
     }
 
     // Board shape is frozen once sheets exist (contentLocked). The free-space content stays
@@ -229,14 +235,14 @@ service cloud.firestore {
 
       allow create: if isHost()
         && request.resource.data.keys().hasAll(['ownerId', 'title', 'createdAt', 'playerLanguage', 'settings', 'printLayout'])
-        && request.resource.data.keys().hasOnly(['ownerId', 'title', 'createdAt', 'playerLanguage', 'settings', 'printLayout', 'customPatterns'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'title', 'createdAt', 'playerLanguage', 'settings', 'printLayout', 'customPatterns', 'logo'])
         && request.resource.data.ownerId == uid()
         && request.resource.data.createdAt == request.time
         && validGameFields(request.resource.data, request.resource.data.keys());
 
       allow update: if isHost()
         && (resource.data.ownerId == uid() || isAdmin())
-        && changed().hasOnly(['title', 'playerLanguage', 'settings', 'printLayout', 'customPatterns'])
+        && changed().hasOnly(['title', 'playerLanguage', 'settings', 'printLayout', 'customPatterns', 'logo'])
         && validGameFields(request.resource.data, changed())
         && (!('settings' in changed()) || resource.data.get('contentLocked', false) != true || boardShapeUnchanged());
 

@@ -10,6 +10,7 @@ import { Alert, Badge, Button, Card, Dialog, FullPageSpinner, cn } from "../../c
 import { useGameContent } from "../../components/live/content";
 import { JoinQR, joinUrl } from "../../components/live/JoinQR";
 import { useAction } from "../../components/live/useAction";
+import { useCopyDisplayLink } from "../../components/live/useDisplayLink";
 import { formatDuration } from "../../components/live/liveUtils";
 import { DrawPanel, DrawnList } from "./DrawPanel";
 import { ClaimsPanel } from "./ClaimsPanel";
@@ -64,7 +65,7 @@ export default function HostConsole() {
       <SheetStyles />
       <ConsoleTopBar gameId={gameId} sessionId={sessionId} session={s as SessionDoc} title={content.game.data.title} slotLabel={content.game.data.printLayout.slotLabels[s.sheetSlot] ?? `Game ${s.sheetSlot + 1}`} playerCount={players.data.length} />
       {s.status === "ended" ? (
-        <EndedSummary gameId={gameId} sessionId={sessionId} session={s as SessionDoc} />
+        <EndedSummary gameId={gameId} session={s as SessionDoc} />
       ) : (
         <main className="mx-auto grid max-w-[1600px] gap-4 p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,0.9fr)]">
           <div className="space-y-4">
@@ -117,7 +118,7 @@ function ConsoleTopBar({ gameId, sessionId, session: s, title, slotLabel, player
   const { busy, error, setError, run } = useAction();
   const [showQr, setShowQr] = useState(false);
   const [confirmEnd, setConfirmEnd] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const display = useCopyDisplayLink(gameId);
   const sessionRef = useMemo(() => doc(db, `games/${gameId}/sessions/${sessionId}`), [gameId, sessionId]);
   const ids = { gameId, sessionId };
 
@@ -127,19 +128,6 @@ function ConsoleTopBar({ gameId, sessionId, session: s, title, slotLabel, player
       // Reschedule auto-draw from now so resuming doesn't fire an overdue draw at once.
       if (status === "live" && s.mode === "central" && s.autoDraw.enabled) {
         await liveRound({ action: "setAutoDraw", ...ids, enabled: true, intervalSec: s.autoDraw.intervalSec });
-      }
-    });
-
-  const copyDisplayLink = () =>
-    run("display", async () => {
-      const { displayToken } = await liveRound({ action: "createDisplayLink", ...ids });
-      const url = `${location.origin}/display/${displayToken}`;
-      try {
-        await navigator.clipboard.writeText(url);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2500);
-      } catch {
-        window.prompt("Copy this one-time display link:", url);
       }
     });
 
@@ -176,22 +164,20 @@ function ConsoleTopBar({ gameId, sessionId, session: s, title, slotLabel, player
         <Stat label="Players" value={playerCount} />
         {s.mode === "central" && <Stat label="Draws" value={`${s.draws.length} / ${s.totalItems ?? "?"}`} />}
         <div className="ms-auto flex flex-wrap items-center gap-2">
-          <a href={`/present/${gameId}/${sessionId}`} target="_blank" rel="noreferrer" className="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium hover:bg-slate-100">Open projector ↗</a>
-          {s.status !== "ended" && (
-            <Button size="sm" variant="outline" onClick={copyDisplayLink} disabled={busy === "display"}>
-              {copied ? "Link copied ✓" : "Copy display link"}
-            </Button>
-          )}
+          <a href={`/present/${gameId}`} target="_blank" rel="noreferrer" className="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium hover:bg-slate-100">Open projector ↗</a>
+          <Button size="sm" variant="outline" onClick={display.copy} disabled={display.busy} title="A one-time link for a TV or second device. It stays connected to this game and follows every round.">
+            {display.copied ? "Link copied ✓" : "Copy display link"}
+          </Button>
           {s.status === "lobby" && <Button size="sm" onClick={() => setStatus("live")} disabled={busy === "status"}>Go live</Button>}
           {s.status === "live" && <Button size="sm" variant="secondary" onClick={() => setStatus("paused")} disabled={busy === "status"}>Pause</Button>}
           {s.status === "paused" && <Button size="sm" onClick={() => setStatus("live")} disabled={busy === "status"}>Resume</Button>}
           {s.status !== "ended" && <Button size="sm" variant="destructive" onClick={() => setConfirmEnd(true)}>End round</Button>}
         </div>
       </div>
-      {error && (
+      {(error || display.error) && (
         <div className="mx-auto max-w-[1600px] px-4 pb-2">
           <Alert kind="error">
-            {error} <button className="ms-2 underline" onClick={() => setError(null)}>Dismiss</button>
+            {error ?? display.error} <button className="ms-2 underline" onClick={() => (setError(null), display.setError(null))}>Dismiss</button>
           </Alert>
         </div>
       )}
@@ -248,7 +234,7 @@ function WinnersCard({ session: s }: { session: SessionDoc }) {
   );
 }
 
-function EndedSummary({ gameId, sessionId, session: s }: { gameId: string; sessionId: string; session: SessionDoc }) {
+function EndedSummary({ gameId, session: s }: { gameId: string; session: SessionDoc }) {
   const durationSec = s.summary?.durationSec ?? (s.endedAt && (s.startedAt ?? s.createdAt) ? (s.endedAt - (s.startedAt ?? s.createdAt)!) / 1000 : 0);
   return (
     <main className="mx-auto max-w-3xl space-y-4 p-4">
@@ -262,7 +248,7 @@ function EndedSummary({ gameId, sessionId, session: s }: { gameId: string; sessi
         </div>
         <div className="mt-4 flex flex-wrap gap-2">
           <Link to={`/games/${gameId}?tab=rounds`} className="inline-flex h-10 items-center rounded-lg bg-indigo-600 px-4 font-medium text-white hover:bg-indigo-700">Back to the game</Link>
-          <a href={`/present/${gameId}/${sessionId}`} target="_blank" rel="noreferrer" className="inline-flex h-10 items-center rounded-lg border border-slate-300 bg-white px-4 font-medium hover:bg-slate-100">Projector ↗</a>
+          <a href={`/present/${gameId}`} target="_blank" rel="noreferrer" className="inline-flex h-10 items-center rounded-lg border border-slate-300 bg-white px-4 font-medium hover:bg-slate-100">Projector ↗</a>
         </div>
       </Card>
       <WinnersCard session={s} />

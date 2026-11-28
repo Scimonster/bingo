@@ -29,7 +29,7 @@ export const liveRoundRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("decideClaim"), gameId: id, sessionId: id, claimId: id, accept: z.boolean() }),
   z.object({ action: z.literal("removePlayer"), gameId: id, sessionId: id, uid: id }),
   z.object({ action: z.literal("reassignPlayer"), gameId: id, sessionId: id, fromUid: id, toUid: id }),
-  z.object({ action: z.literal("createDisplayLink"), gameId: id, sessionId: id }),
+  z.object({ action: z.literal("createDisplayLink"), gameId: id }),
   z.object({ action: z.literal("endRound"), gameId: id, sessionId: id }),
 ]);
 export type LiveRoundRequest = z.infer<typeof liveRoundRequestSchema>;
@@ -37,7 +37,7 @@ export type LiveRoundAction = LiveRoundRequest["action"];
 
 export interface LiveRoundResponses {
   ping: { ok: true };
-  startRound: { sessionId: string; joinCode: string; displayToken: string };
+  startRound: { sessionId: string; joinCode: string };
   joinRound: { gameId: string; sessionId: string; sheets: string[]; waitingForSheets: number };
   linkSheet: { sheets: string[] };
   draw: { drawn: boolean; itemId?: string; count: number };
@@ -66,9 +66,12 @@ export interface CloneGameResponse { gameId: string }
 export const deleteGameRequestSchema = z.object({ gameId: id });
 export const deleteRoundRequestSchema = z.object({ gameId: id, sessionId: id });
 
-/** Display token format: "<gameId>.<sessionId>.<secret>"; only a SHA-256 of the secret is stored. */
+/**
+ * Display token format: "<gameId>.<secret>"; only a SHA-256 of the secret is stored. A display
+ * is linked to the game and follows whichever round is current.
+ */
 export const redeemDisplayTokenRequestSchema = z.object({ token: z.string().min(10).max(400) });
-export interface RedeemDisplayTokenResponse { gameId: string; sessionId: string }
+export interface RedeemDisplayTokenResponse { gameId: string }
 
 // ---------------------------------------------------------------- admin
 

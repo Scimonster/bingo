@@ -31,7 +31,9 @@ describe("startRound", () => {
     const gameId = await gameWithSheets(host, 5);
     const r1 = await live(host, { action: "startRound", gameId, options: { medium: "paper", mode: "central" } });
     expect(r1.joinCode).toMatch(/^[2-9A-HJKMNP-Z]{6}$/);
-    expect(r1.displayToken.startsWith(`${gameId}.${r1.sessionId}.`)).toBe(true);
+    const g1 = (await db().collection("games").doc(gameId).get()).data()!;
+    expect(g1.currentSessionId).toBe(r1.sessionId);
+    expect(g1.roundDefaults).toMatchObject({ medium: "paper", mode: "central", patternIds: ["line"], verification: "auto" });
     const s1 = await getSession(gameId, r1.sessionId);
     expect(s1).toMatchObject({ status: "lobby", sheetSlot: 0, joinCode: r1.joinCode, draws: [], winners: [], pendingClaims: 0, waitingCount: 0 });
     expect(s1.patterns).toEqual([{ id: "line", name: "Any line", group: "line" }]);
@@ -46,9 +48,7 @@ describe("startRound", () => {
     const code = (await db().collection("joinCodes").doc(r1.joinCode).get()).data()!;
     expect(code).toMatchObject({ gameId, sessionId: r1.sessionId, open: true });
     expect(code.expireAt).toBeInstanceOf(Timestamp);
-    const display = (await sessionDoc(gameId, r1.sessionId).collection("private").doc("display").get()).data()!;
-    expect(display.used).toBe(false);
-    expect(display.tokenHash).toMatch(/^[0-9a-f]{64}$/);
+    expect((await sessionDoc(gameId, r1.sessionId).collection("private").doc("display").get()).exists).toBe(false);
 
     const r2 = await live(host, { action: "startRound", gameId, options: { medium: "paper", mode: "self" } });
     expect((await getSession(gameId, r2.sessionId)).sheetSlot).toBe(1);
@@ -339,19 +339,18 @@ describe("endRound", () => {
   it("writes the summary, closes the join code and stamps TTLs", async () => {
     const host = await newHost();
     const gameId = await gameWithSheets(host, 3);
-    const { sessionId, joinCode, displayToken } = await live(host, { action: "startRound", gameId, options: { medium: "digital", mode: "central" } });
+    const { sessionId, joinCode } = await live(host, { action: "startRound", gameId, options: { medium: "digital", mode: "central" } });
     const a = anon();
     const b = anon();
-    const tv = anon("tv");
     await live(a, { action: "joinRound", code: joinCode, name: "A" });
     await live(b, { action: "joinRound", code: joinCode, name: "B" });
-    await redeemDisplayTokenHandler(tv, { token: displayToken });
     await setStatus(gameId, sessionId, "live");
     await live(host, { action: "draw", gameId, sessionId, expectedCount: 0 });
     await live(host, { action: "draw", gameId, sessionId, expectedCount: 1 });
     const serial = (await getPlayer(gameId, sessionId, a.uid!))!.sheets[0]!;
     await live(a, { action: "submitClaim", gameId, sessionId, serial });
 
+    await sessionDoc(gameId, sessionId).update({ autoMark: true });
     const before = Date.now();
     await live(host, { action: "endRound", gameId, sessionId });
     const s = await getSession(gameId, sessionId);
@@ -369,17 +368,18 @@ describe("endRound", () => {
       expect(ms).toBeLessThanOrEqual(Date.now() + 30 * DAY_MS + 1000);
     };
     const ref = sessionDoc(gameId, sessionId);
-    for (const col of ["players", "claims", "private"]) {
+    for (const col of ["players", "claims"]) {
       const docs = await ref.collection(col).get();
       expect(docs.size).toBeGreaterThan(0);
       docs.forEach((d) => expectTtl(d.get("expireAt")));
     }
-    for (const u of [a, b, tv]) expectTtl((await members(gameId, u.uid!).get()).get("expireAt"));
+    for (const u of [a, b]) expectTtl((await members(gameId, u.uid!).get()).get("expireAt"));
     expect((s as unknown as { expireAt?: unknown }).expireAt).toBeUndefined();
 
     // Idempotent; ended rounds refuse changes.
     await live(host, { action: "endRound", gameId, sessionId });
-    await expectError(live(host, { action: "createDisplayLink", gameId, sessionId }), "failed-precondition", "round-ended");
+    // The round's final settings (changed while it ran) prefill the next one.
+    expect((await db().collection("games").doc(gameId).get()).get("roundDefaults")).toMatchObject({ medium: "digital", autoMark: true });
     await expectError(live(host, { action: "setAutoDraw", gameId, sessionId, enabled: true, intervalSec: 5 }), "failed-precondition");
 
     // Joining a new round clears the membership TTL.
@@ -392,30 +392,37 @@ describe("endRound", () => {
 });
 
 describe("display tokens", () => {
-  it("are single-use, hashed and replaceable via createDisplayLink", async () => {
+  it("link a device to the game: single-use, hashed, replaceable, following every round", async () => {
     const host = await newHost();
     const gameId = await gameWithSheets(host, 2);
-    const { sessionId, displayToken } = await live(host, { action: "startRound", gameId, options: { medium: "paper", mode: "central" } });
-    const stored = (await sessionDoc(gameId, sessionId).collection("private").doc("display").get()).data()!;
-    expect(JSON.stringify(stored)).not.toContain(displayToken.split(".")[2]);
+    const { displayToken } = await live(host, { action: "createDisplayLink", gameId });
+    expect(displayToken.startsWith(`${gameId}.`)).toBe(true);
+    const stored = (await db().collection("games").doc(gameId).collection("private").doc("display").get()).data()!;
+    expect(JSON.stringify(stored)).not.toContain(displayToken.split(".")[1]);
 
     const tv = anon("tv");
     await expectError(redeemDisplayTokenHandler({ uid: null, isAnonymous: false }, { token: displayToken }), "unauthenticated");
-    await expectError(redeemDisplayTokenHandler(tv, { token: `${gameId}.${sessionId}.wrongsecret` }), "permission-denied", "bad-token");
+    await expectError(redeemDisplayTokenHandler(tv, { token: `${gameId}.wrongsecret` }), "permission-denied", "bad-token");
     await expectError(redeemDisplayTokenHandler(tv, { token: "garbage-token-without-dots" }), "permission-denied", "bad-token");
-    expect(await redeemDisplayTokenHandler(tv, { token: displayToken })).toEqual({ gameId, sessionId });
-    expect((await members(gameId, tv.uid!).get()).get("sessions")).toEqual({ [sessionId]: "display" });
+    expect(await redeemDisplayTokenHandler(tv, { token: displayToken })).toEqual({ gameId });
+    const m = (await members(gameId, tv.uid!).get()).data()!;
+    expect(m.display).toBe(true);
+    expect(m.expireAt).toBeInstanceOf(Timestamp);
     await expectError(redeemDisplayTokenHandler(anon(), { token: displayToken }), "permission-denied", "token-used");
 
-    await expectError(live(tv, { action: "createDisplayLink", gameId, sessionId }), "permission-denied");
-    const { displayToken: t2 } = await live(host, { action: "createDisplayLink", gameId, sessionId });
+    // Ending a round does not end the display's membership.
+    const { sessionId } = await live(host, { action: "startRound", gameId, options: { medium: "paper", mode: "central" } });
+    await live(host, { action: "endRound", gameId, sessionId });
+    expect((await members(gameId, tv.uid!).get()).get("display")).toBe(true);
+
+    await expectError(live(tv, { action: "createDisplayLink", gameId }), "permission-denied");
+    const { displayToken: t2 } = await live(host, { action: "createDisplayLink", gameId });
     expect(t2).not.toBe(displayToken);
-    const tv2 = anon("tv");
-    expect(await redeemDisplayTokenHandler(tv2, { token: t2 })).toEqual({ gameId, sessionId });
+    expect(await redeemDisplayTokenHandler(anon("tv"), { token: t2 })).toEqual({ gameId });
 
     // Expired tokens are refused.
-    const { displayToken: t3 } = await live(host, { action: "createDisplayLink", gameId, sessionId });
-    await sessionDoc(gameId, sessionId).collection("private").doc("display").update({ expiresAt: Date.now() - 1 });
+    const { displayToken: t3 } = await live(host, { action: "createDisplayLink", gameId });
+    await db().collection("games").doc(gameId).collection("private").doc("display").update({ expiresAt: Date.now() - 1 });
     await expectError(redeemDisplayTokenHandler(anon(), { token: t3 }), "permission-denied", "token-expired");
   });
 });

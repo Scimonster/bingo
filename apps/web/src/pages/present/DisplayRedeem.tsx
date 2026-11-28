@@ -32,7 +32,7 @@ export default function DisplayRedeem() {
     if (loading) return;
     let alive = true;
     redeemOnce(token).then(
-      (r) => alive && navigate(`/present/${r.gameId}/${r.sessionId}`, { replace: true }),
+      (r) => alive && navigate(`/present/${r.gameId}`, { replace: true }),
       (e: unknown) => alive && setError(errorMessage(e)),
     );
     return () => {

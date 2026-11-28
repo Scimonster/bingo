@@ -3,6 +3,7 @@ import { assertFails, assertSucceeds, type RulesTestEnvironment } from "@firebas
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -262,6 +263,11 @@ describe("games: update and delete", () => {
     await assertSucceeds(updateDoc(ownerGame(), { "printLayout.infoText": "# Hello\n\n{center} ![m](users/owner/images/x)" }));
     await assertSucceeds(updateDoc(ownerGame(), { "printLayout.infoMode": "image", "printLayout.infoImage": "users/owner/images/x" }));
     await assertSucceeds(updateDoc(ownerGame(), { customPatterns: [pattern(1)] }));
+    await assertSucceeds(updateDoc(ownerGame(), { logo: "users/owner/images/logo1" }));
+    await assertSucceeds(updateDoc(ownerGame(), { logo: deleteField() }));
+    await assertFails(updateDoc(ownerGame(), { logo: "elsewhere/x" }));
+    await assertFails(updateDoc(ownerGame(), { currentSessionId: "s1" }));
+    await assertFails(updateDoc(ownerGame(), { roundDefaults: {} }));
   });
 
   it("validates changed values", async () => {

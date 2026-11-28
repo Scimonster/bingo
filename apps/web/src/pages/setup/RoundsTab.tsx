@@ -8,6 +8,7 @@ import { formatDuration, toMillis } from "../../components/setup/helpers";
 import { useCollection } from "../../lib/hooks";
 import { deleteRound } from "../../lib/callables";
 import { StartRoundDialog } from "./StartRoundDialog";
+import { useCopyDisplayLink } from "../../components/live/useDisplayLink";
 import type { TabProps } from "./types";
 
 type SessionDoc = Session & { id: string };
@@ -34,6 +35,7 @@ export function RoundsTab({ gameId, game }: TabProps) {
   const hasSheets = !!game.contentLocked;
   const playedSlots = useMemo(() => new Set(sessions.data.map((s) => s.sheetSlot)), [sessions.data]);
   const slotLabel = (i: number) => game.printLayout.slotLabels[i] || `Slot ${i + 1}`;
+  const display = useCopyDisplayLink(gameId);
 
   return (
     <div className="space-y-4">
@@ -42,10 +44,19 @@ export function RoundsTab({ gameId, game }: TabProps) {
           <h2 className="text-lg font-semibold">Rounds</h2>
           <p className="text-sm text-slate-600">{hasSheets ? "Each round plays one board slot of the sheets. Next up: " : "Generate sheets on the Sheets tab before starting a round."}{hasSheets && <strong dir="auto">{slotLabel(nextSlot(sessions.data, game.settings.boardsPerSheet))}</strong>}</p>
         </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <a href={`/present/${gameId}`} target="_blank" rel="noreferrer" className="inline-flex h-8 items-center rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium hover:bg-slate-100" title="The projector follows the current round of this game">
+            Open projector ↗
+          </a>
+          <Button size="sm" variant="outline" onClick={display.copy} disabled={display.busy} title="A one-time link for a TV or second device. It stays connected to this game and follows every round.">
+            {display.copied ? "Link copied ✓" : "Copy display link"}
+          </Button>
+        </div>
         <Button size="lg" onClick={() => setStarting(true)} disabled={!hasSheets || sessions.loading} title={hasSheets ? undefined : "No sheets yet"}>
           Start round
         </Button>
       </Card>
+      {display.error && <Alert kind="error">{display.error}</Alert>}
       {sessions.error && <Alert kind="error">Could not load rounds: {sessions.error.message}</Alert>}
       {sessions.loading ? (
         <div className="flex justify-center p-6 text-indigo-600">

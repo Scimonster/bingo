@@ -89,6 +89,24 @@ export interface Game {
   customPatterns?: Pattern[];
   contentLocked?: boolean;
   clonedFrom?: string;
+  /** Logo shown on the projector between rounds and in paper rounds: users/{uid}/images/{imageId}. */
+  logo?: string;
+  /** The round the projector follows (written by startRound). */
+  currentSessionId?: string | null;
+  /** Options of the most recent round, used to prefill the next one (written by Functions). */
+  roundDefaults?: RoundDefaults;
+}
+
+/** Round options remembered between rounds. */
+export interface RoundDefaults {
+  medium: Medium;
+  mode: Mode;
+  verification: Verification;
+  patternIds: string[];
+  boardsPerPlayer: number;
+  autoMark: boolean;
+  onWin: OnWin;
+  autoDrawIntervalSec: number;
 }
 
 export interface Item extends CellContent {
@@ -184,5 +202,7 @@ export interface Claim {
 
 export interface Member {
   sessions: Record<string, "player" | "display">;
+  /** A game-wide display (projector link): may read every round of the game. */
+  display?: boolean;
   expireAt?: unknown;
 }

@@ -14,6 +14,7 @@ import {
   shuffle,
   type Player,
   type RedeemDisplayTokenResponse,
+  type RoundDefaults,
   type Session,
 } from "@bingo/core";
 import { db } from "../admin";
@@ -28,6 +29,20 @@ function displayDoc(now: number) {
   return {
     secret,
     doc: { tokenHash: sha256Hex(secret), expiresAt: now + LIMITS.displayTokenTtlHours * 3600_000, used: false },
+  };
+}
+
+/** The options of a round, remembered on the game to prefill the next round. */
+export function roundDefaultsOf(s: Session): RoundDefaults {
+  return {
+    medium: s.medium,
+    mode: s.mode,
+    verification: s.verification,
+    patternIds: s.patterns.map((p) => p.id),
+    boardsPerPlayer: s.boardsPerPlayer,
+    autoMark: s.autoMark,
+    onWin: s.onWin,
+    autoDrawIntervalSec: s.autoDraw.intervalSec,
   };
 }
 
@@ -95,7 +110,6 @@ export async function startRound(ctx: Ctx, req: Req<"startRound">): Promise<Res<
     }
   }
 
-  const display = displayDoc(now);
   const session: Session = {
     medium: o.medium,
     mode: o.mode,
@@ -124,9 +138,10 @@ export async function startRound(ctx: Ctx, req: Req<"startRound">): Promise<Res<
   const batch = db().batch();
   batch.create(sRef, session);
   batch.create(sRef.collection("private").doc("drawState"), { remaining });
-  batch.create(sRef.collection("private").doc("display"), display.doc);
+  // The projector follows the newest round; its options prefill the next one.
+  batch.update(gRef, { currentSessionId: sRef.id, roundDefaults: roundDefaultsOf(session) });
   await batch.commit();
-  return { sessionId: sRef.id, joinCode, displayToken: `${req.gameId}.${sRef.id}.${display.secret}` };
+  return { sessionId: sRef.id, joinCode };
 }
 
 // ---------------------------------------------------------------- joinRound
@@ -260,42 +275,40 @@ export async function setAutoDraw(ctx: Ctx, req: Req<"setAutoDraw">): Promise<Re
 // ---------------------------------------------------------------- display links
 
 export async function createDisplayLink(ctx: Ctx, req: Req<"createDisplayLink">): Promise<Res<"createDisplayLink">> {
-  await requireOwner(ctx, req.gameId);
-  const sRef = sessionRef(req.gameId, req.sessionId);
-  requireOpen(sessionData(await sRef.get()));
+  const { ref } = await requireOwner(ctx, req.gameId);
   const display = displayDoc(Date.now());
-  await sRef.collection("private").doc("display").set(display.doc);
-  return { displayToken: `${req.gameId}.${req.sessionId}.${display.secret}` };
+  await ref.collection("private").doc("display").set(display.doc);
+  return { displayToken: `${req.gameId}.${display.secret}` };
 }
 
+/** Redeems a game display link: the device becomes a game-wide display member (follows every round). */
 export async function redeemDisplayTokenHandler(ctx: Ctx, data: unknown): Promise<RedeemDisplayTokenResponse> {
   const uid = requireAuth(ctx);
   const { token } = parse(redeemDisplayTokenRequestSchema, data);
   const parts = token.split(".");
-  if (parts.length !== 3 || parts.some((p) => !p)) fail("permission-denied", "bad-token", "Invalid display link");
-  const [gameId, sessionId, secret] = parts as [string, string, string];
-  if (gameId.includes("/") || sessionId.includes("/")) fail("permission-denied", "bad-token", "Invalid display link");
-  const sRef = sessionRef(gameId, sessionId);
-  const dRef = sRef.collection("private").doc("display");
-  await sessionTx(sRef, async (tx) => {
-    const [sSnap, dSnap] = await tx.getAll(sRef, dRef);
+  if (parts.length !== 2 || parts.some((p) => !p)) fail("permission-denied", "bad-token", "Invalid display link");
+  const [gameId, secret] = parts as [string, string];
+  if (gameId.includes("/")) fail("permission-denied", "bad-token", "Invalid display link");
+  const gRef = gameRef(gameId);
+  const dRef = gRef.collection("private").doc("display");
+  await db().runTransaction(async (tx) => {
+    const [gSnap, dSnap] = await tx.getAll(gRef, dRef);
     const d = dSnap!.data() as { tokenHash: string; expiresAt: number; used: boolean } | undefined;
     const given = Buffer.from(sha256Hex(secret), "hex");
     const stored = d ? Buffer.from(d.tokenHash, "hex") : Buffer.alloc(0);
-    if (!sSnap!.exists || !d || stored.length !== given.length || !timingSafeEqual(stored, given)) {
+    if (!gSnap!.exists || !d || stored.length !== given.length || !timingSafeEqual(stored, given)) {
       fail("permission-denied", "bad-token", "Invalid display link");
     }
     if (d.used) fail("permission-denied", "token-used", "This display link was already used");
     if (d.expiresAt < Date.now()) fail("permission-denied", "token-expired", "This display link has expired");
-    requireOpen(sSnap!.data() as Session);
     tx.update(dRef, { used: true });
     tx.set(
-      gameRef(gameId).collection("members").doc(uid),
-      { sessions: { [sessionId]: "display" }, expireAt: FieldValue.delete() },
+      gRef.collection("members").doc(uid),
+      { display: true, expireAt: Timestamp.fromMillis(Date.now() + LIMITS.displayMemberDays * DAY_MS) },
       { merge: true },
     );
   });
-  return { gameId, sessionId };
+  return { gameId };
 }
 
 // ---------------------------------------------------------------- players
@@ -399,6 +412,11 @@ export async function endRoundInternal(gameId: string, sessionId: string, now = 
     return session;
   });
   if (!ended) return false;
+
+  // Remember the round's final settings (the host may have changed them while it ran).
+  await gameRef(gameId)
+    .update({ roundDefaults: roundDefaultsOf(ended) })
+    .catch(() => undefined);
 
   const expireAt = roundExpireAt(now);
   const ops: BatchOp[] = [];

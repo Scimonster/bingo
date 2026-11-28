@@ -7,6 +7,7 @@ import { Alert, Button, Card, Input, cn } from "../../components/ui";
 import { ItemTile } from "../../components/live/content";
 import { autoDrawBlocker, isAutoDrawDue, secondsUntil, type AutoDrawSession } from "../../components/live/liveUtils";
 import { useAction } from "../../components/live/useAction";
+import { useClickerNext } from "../../components/live/useClicker";
 import type { SessionDoc } from "./HostConsole";
 
 const BLOCKER_TEXT = {
@@ -64,6 +65,8 @@ export function DrawPanel({ gameId, sessionId, session: s, resolve }: { gameId: 
   };
   const countdown = blocker === null ? secondsUntil(s.autoDraw.nextDrawAt, now) : null;
   const canDraw = s.status === "live" && !bagEmpty;
+  // A presentation clicker's "next" (PageDown) draws.
+  useClickerNext(canDraw && busy !== "draw", drawNow);
 
   return (
     <Card className="space-y-4">
@@ -114,7 +117,7 @@ export function DrawPanel({ gameId, sessionId, session: s, resolve }: { gameId: 
           )}
         </div>
         {s.autoDraw.enabled && blocker && blocker !== "off" && <p className="mt-2 text-sm text-amber-700">{BLOCKER_TEXT[blocker]}</p>}
-        <p className="mt-2 text-xs text-slate-500">Auto-draw runs from this console — keep this tab open.</p>
+        <p className="mt-2 text-xs text-slate-500">Auto-draw runs from this console — keep this tab open. A presentation clicker (Page Down) also draws.</p>
       </div>
       {(error || autoError) && <Alert kind="error">{error ?? `Auto-draw: ${autoError}`}</Alert>}
     </Card>

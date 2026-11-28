@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { doc, updateDoc } from "firebase/firestore";
+import { deleteField, doc, updateDoc } from "firebase/firestore";
 import { LIMITS, type CellContent, type GameSettings, type Lang } from "@bingo/core";
 import { Alert, Button, Card, Input, Label, Select, Spinner } from "../../components/ui";
 import { ConfirmDialog, LockNotice } from "../../components/setup/common";
@@ -109,6 +109,8 @@ export function SettingsTab({ gameId, game, user, items }: TabProps) {
           <p className="mt-1 text-xs text-slate-500">Used by the player app and the projector.</p>
         </div>
       </Card>
+
+      <LogoCard gameId={gameId} logo={game.logo} uid={user.uid} />
 
       <Card className="space-y-4">
         <h2 className="text-lg font-semibold">Board</h2>
@@ -258,5 +260,59 @@ export function SettingsTab({ gameId, game, user, items }: TabProps) {
         </ConfirmDialog>
       )}
     </div>
+  );
+}
+
+/** Projector logo: shown between rounds, before a round starts and on paper rounds. Saved at once; sheets are unaffected. */
+function LogoCard({ gameId, logo, uid }: { gameId: string; logo?: string; uid: string }) {
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const urls = useImageUrls([logo], "print");
+  const save = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const upload = (file: File) => save(async () => updateDoc(doc(db, "games", gameId), { logo: await uploadImage(uid, file) }));
+  return (
+    <Card className="space-y-3">
+      <div>
+        <h2 className="text-lg font-semibold">Projector logo</h2>
+        <p className="text-sm text-slate-600">Shown on the projector between rounds and before a round goes live (in place of the join QR code in paper rounds). Changing it doesn't affect printed sheets.</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="flex h-24 w-40 items-center justify-center overflow-hidden rounded-lg border border-slate-200 bg-slate-700">
+          {logo ? urls[logo] ? <img src={urls[logo]} alt="Logo" className="max-h-full max-w-full object-contain" /> : <Spinner className="size-5 text-white" /> : <span className="text-xs text-slate-300">No logo</span>}
+        </div>
+        <Button type="button" variant="outline" disabled={busy} onClick={() => fileRef.current?.click()}>
+          {busy ? "Saving…" : logo ? "Replace logo" : "Upload logo"}
+        </Button>
+        {logo && (
+          <Button type="button" variant="ghost" disabled={busy} onClick={() => void save(() => updateDoc(doc(db, "games", gameId), { logo: deleteField() }))}>
+            Remove
+          </Button>
+        )}
+        <input
+          ref={fileRef}
+          type="file"
+          hidden
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          aria-label="Logo image"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void upload(f);
+            e.target.value = "";
+          }}
+        />
+      </div>
+      {error && <Alert kind="error">{error}</Alert>}
+    </Card>
   );
 }

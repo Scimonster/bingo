@@ -24,6 +24,8 @@ export const LIMITS = {
   staleRoundHours: 24,
   exportRetentionDays: 7,
   displayTokenTtlHours: 24,
+  /** How long a redeemed game display link keeps working. */
+  displayMemberDays: 60,
   joinCodeLength: 6,
   marginMinMm: 0,
   marginMaxMm: 30,

@@ -1,12 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { useQuery } from "@tanstack/react-query";
 import { collection, getDocs, query, where } from "firebase/firestore";
 import { SheetStyles, type Resolve } from "@bingo/sheet";
-import { FREE, type Board, type Claim, type Game, type Player, type Session, type Winner } from "@bingo/core";
+import { FREE, expandPattern, freeIndex, type Board, type Claim, type Game, type Pattern, type Player, type Session, type Winner } from "@bingo/core";
 import { db } from "../../lib/firebase";
-import { useAuth, useCollection, useDoc, useNow } from "../../lib/hooks";
+import { liveRound } from "../../lib/callables";
+import { useAuth, useCollection, useDoc, useImageUrls, useIsAdmin, useNow } from "../../lib/hooks";
 import { PlayerLanguage, fmt, useT } from "../../lib/i18n";
 import { cn } from "../../components/ui";
 import { ItemTile, useGameContent, type ItemDoc } from "../../components/live/content";
@@ -18,6 +19,12 @@ import { GeltRain } from "../../components/live/GeltRain";
 import { patternLabel } from "../../components/live/patterns";
 import { autoDrawBlocker, secondsUntil } from "../../components/live/liveUtils";
 import { useFullscreen, useWakeLock } from "../../components/live/screen";
+import { playSound, useSoundEnabled } from "../../components/live/sounds";
+import { useClickerNext } from "../../components/live/useClicker";
+
+/** Projector backdrop and the (near-opaque) overlays drawn on top of it. */
+const BG = "bg-slate-700";
+const OVERLAY_BG = "bg-slate-700/95";
 
 /** Item IDs in the round's bag: every item on a board of the round's slot (falls back to all items). */
 function useBagItems(gameId: string, slot: number | undefined, items: ItemDoc[]): string[] {
@@ -42,26 +49,41 @@ function useBagItems(gameId: string, slot: number | undefined, items: ItemDoc[])
   }, [boards.data, items]);
 }
 
+/**
+ * /present/:gameId — the game's projector: follows whichever round is current
+ * (`game.currentSessionId`). The older /present/:gameId/:sessionId form still works: its round is
+ * used until the game has a current round (games whose last round predates this field).
+ */
 export default function Projector() {
-  const { gameId = "", sessionId = "" } = useParams();
+  const { gameId = "", sessionId: urlSessionId } = useParams();
   const { user, loading: authLoading } = useAuth();
-  const base = `games/${gameId}/sessions/${sessionId}`;
-  const session = useDoc<Session>(user ? base : null);
   const content = useGameContent(gameId, !!user);
-  const players = useCollection<Player>(user && session.data ? `${base}/players` : null);
   const game = content.game.data;
+  const sessionId = game?.currentSessionId ?? urlSessionId ?? null;
+  const base = sessionId ? `games/${gameId}/sessions/${sessionId}` : null;
+  const session = useDoc<Session>(user && base ? base : null);
+  const players = useCollection<Player>(user && base && session.data ? `${base}/players` : null);
+  const admin = useIsAdmin(user);
+  const isOwner = !!user && !!game && (game.ownerId === user.uid || admin.isAdmin);
   const lang = game?.playerLanguage ?? "he";
   useWakeLock(true);
 
   let body: React.ReactNode;
-  if (authLoading || session.loading || content.loading) body = <Center><span className="inline-block size-16 animate-spin rounded-full border-4 border-yellow-300 border-t-transparent" /></Center>;
-  else if (!user || !session.data || !game) body = <NoAccess />;
-  else body = <Stage gameId={gameId} sessionId={sessionId} session={session.data} game={game} resolve={content.resolve} items={content.items.data as ItemDoc[]} playerCount={players.data.length} playerNames={players.data.map((p) => p.name)} />;
+  if (authLoading || content.loading || (base && session.loading)) body = <Center><span className="inline-block size-16 animate-spin rounded-full border-4 border-yellow-300 border-t-transparent" /></Center>;
+  else if (!user || !game) body = <NoAccess />;
+  else if (!sessionId || !session.data) body = <IdleView game={game} />;
+  else body = <Stage key={sessionId} gameId={gameId} sessionId={sessionId} session={session.data} game={game} resolve={content.resolve} items={content.items.data as ItemDoc[]} playerCount={players.data.length} playerNames={players.data.map((p) => p.name)} isOwner={isOwner} />;
 
   return (
     <PlayerLanguage lang={lang}>
       <SheetStyles />
-      <div className="relative h-dvh overflow-hidden bg-slate-950 text-white selection:bg-yellow-300">{body}</div>
+      <div className={cn("relative h-dvh overflow-hidden text-white selection:bg-yellow-300", BG)}>
+        {body}
+        <div className="absolute end-3 top-3 z-40 flex gap-2 opacity-40 transition-opacity hover:opacity-100">
+          <SoundButton />
+          <FullscreenButton />
+        </div>
+      </div>
     </PlayerLanguage>
   );
 }
@@ -90,6 +112,40 @@ function FullscreenButton() {
   );
 }
 
+function SoundButton() {
+  const t = useT();
+  const { on, toggle } = useSoundEnabled();
+  return (
+    <button onClick={toggle} className="rounded-lg border border-white/20 px-3 py-1.5 text-sm text-white/70 hover:bg-white/10 hover:text-white">
+      {on ? `🔊 ${t("soundOn")}` : `🔇 ${t("soundOff")}`}
+    </button>
+  );
+}
+
+function useLogoUrl(game: Game): string | undefined {
+  const urls = useImageUrls([game.logo], "print");
+  return game.logo ? urls[game.logo] : undefined;
+}
+
+function Logo({ game, className }: { game: Game; className?: string }) {
+  const url = useLogoUrl(game);
+  if (!url) return null;
+  return <img src={url} alt="" className={cn("object-contain", className)} />;
+}
+
+/** No round yet (or the current one was deleted): the game's logo and title. */
+function IdleView({ game }: { game: Game }) {
+  const t = useT();
+  return (
+    <Center>
+      <Logo game={game} className="max-h-[55vh] max-w-[80vw]" />
+      <h1 className="text-[min(6vw,10vh)] leading-tight font-black" dir="auto">{game.title}</h1>
+      {game.printLayout.heading && <p className="text-[min(3vw,5vh)] text-white/80" dir="auto">{game.printLayout.heading}</p>}
+      <p className="text-[min(2.4vw,4vh)] text-white/60">{t("nextRoundSoon")}</p>
+    </Center>
+  );
+}
+
 interface StageProps {
   gameId: string;
   sessionId: string;
@@ -99,6 +155,7 @@ interface StageProps {
   items: ItemDoc[];
   playerCount: number;
   playerNames: string[];
+  isOwner: boolean;
 }
 
 function Stage(p: StageProps) {
@@ -111,9 +168,6 @@ function Stage(p: StageProps) {
   return (
     <>
       {view}
-      <div className="absolute end-3 top-3 z-20 opacity-40 transition-opacity hover:opacity-100">
-        <FullscreenButton />
-      </div>
       {s.status !== "ended" && s.mode === "central" && (
         <ClaimScreen gameId={p.gameId} sessionId={p.sessionId} session={s} grid={{ rows: p.game.settings.rows, cols: p.game.settings.cols }} resolve={p.resolve} slotLabel={slotLabel} />
       )}
@@ -122,50 +176,132 @@ function Stage(p: StageProps) {
   );
 }
 
+/** Before the round starts: header, logo, the winning patterns and (digital rounds) how to join. */
 function LobbyView({ session: s, game, playerCount, playerNames }: StageProps) {
   const t = useT();
   const code = s.joinCode;
+  const digital = s.medium === "digital" && !!code;
+  const logoUrl = useLogoUrl(game);
+  const slotLabel = game.printLayout.slotLabels[s.sheetSlot] ?? "";
+  const grid = { rows: game.settings.rows, cols: game.settings.cols };
+  const free = freeIndex(game.settings);
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-[3vh] p-[3vw] text-center">
-      <h1 className="text-[min(6vw,9vh)] leading-tight font-black" dir="auto">{game.title}</h1>
-      {code ? (
-        <div className="flex items-center gap-[4vw]">
-          <div className="rounded-3xl bg-white p-[1.2vh]">
-            <JoinQR text={joinUrl(code)} className="size-[min(32vw,42vh)]" />
-          </div>
-          <div className="flex flex-col items-center gap-[2vh]">
-            <div className="text-[min(2.6vw,4vh)] text-white/70">{t("scanToJoin")}</div>
-            <div className="text-[min(2.2vw,3.4vh)] text-white/70">
-              {t("goTo")} <span className="font-semibold text-white" dir="ltr">{location.host}/join</span> {t("andEnterCode")}
-            </div>
-            <div className="rounded-3xl bg-yellow-300 px-[3vw] py-[1vh] font-mono text-[min(9vw,15vh)] leading-none font-black tracking-[0.15em] text-slate-950" dir="ltr">{code}</div>
-          </div>
+    <div className="flex h-full flex-col gap-[2.5vh] p-[3vw] text-center">
+      <header className="flex items-center justify-center gap-[2vw]">
+        {digital && logoUrl && <img src={logoUrl} alt="" className="max-h-[14vh] max-w-[18vw] object-contain" />}
+        <div className="min-w-0">
+          <h1 className="text-[min(5vw,8vh)] leading-tight font-black" dir="auto">{game.title}</h1>
+          {(game.printLayout.heading || slotLabel) && (
+            <p className="text-[min(2.6vw,4.4vh)] text-white/80" dir="auto">
+              {[game.printLayout.heading, slotLabel].filter(Boolean).join(" · ")}
+            </p>
+          )}
         </div>
-      ) : null}
-      <div className="text-[min(3vw,5vh)] font-bold">
-        <span className="tabular-nums text-yellow-300">{playerCount}</span> {t("players")}
+      </header>
+      <div className="flex min-h-0 flex-1 items-center justify-center gap-[4vw]">
+        {digital ? (
+          <div className="flex items-center gap-[2.5vw]">
+            <div className="rounded-3xl bg-white p-[1.2vh]">
+              <JoinQR text={joinUrl(code)} className="size-[min(26vw,40vh)]" />
+            </div>
+            <div className="flex flex-col items-center gap-[1.5vh]">
+              <div className="text-[min(2.4vw,3.8vh)] text-white/80">{t("scanToJoin")}</div>
+              <div className="text-[min(1.9vw,3vh)] text-white/80">
+                {t("goTo")} <span className="font-semibold text-white" dir="ltr">{location.host}/join</span> {t("andEnterCode")}
+              </div>
+              <div className="rounded-3xl bg-yellow-300 px-[2.5vw] py-[1vh] font-mono text-[min(7vw,12vh)] leading-none font-black tracking-[0.15em] text-slate-950" dir="ltr">{code}</div>
+            </div>
+          </div>
+        ) : (
+          logoUrl && <img src={logoUrl} alt="" className="max-h-[60vh] max-w-[42vw] object-contain" />
+        )}
+        {s.patterns.length > 0 && (
+          <section className="flex min-w-0 flex-col items-center gap-[1.5vh]">
+            <h2 className="text-[min(2.8vw,4.6vh)] font-bold text-yellow-300">{t("winningPatterns")}</h2>
+            <div className="flex max-w-[48vw] flex-wrap justify-center gap-[1.5vw]">
+              {s.patterns.map((p) => (
+                <PatternCard key={p.id} pattern={p} grid={grid} free={free} count={s.patterns.length} />
+              ))}
+            </div>
+          </section>
+        )}
       </div>
-      {playerNames.length > 0 && (
-        <div className="flex max-h-[18vh] max-w-[90vw] flex-wrap justify-center gap-2 overflow-hidden">
-          <AnimatePresence>
-            {playerNames.slice(-60).map((n, i) => (
-              <motion.span key={`${n}-${i}`} initial={{ scale: 0, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="rounded-full bg-white/10 px-4 py-1 text-[min(1.8vw,2.8vh)]" dir="auto">
-                {n}
-              </motion.span>
-            ))}
-          </AnimatePresence>
+      {digital && (
+        <div className="flex flex-col items-center gap-[1.2vh]">
+          <div className="text-[min(2.6vw,4.4vh)] font-bold">
+            <span className="tabular-nums text-yellow-300">{playerCount}</span> {t("players")}
+          </div>
+          {playerNames.length > 0 && (
+            <div className="flex max-h-[12vh] max-w-[90vw] flex-wrap justify-center gap-2 overflow-hidden">
+              <AnimatePresence>
+                {playerNames.slice(-60).map((n, i) => (
+                  <motion.span key={`${n}-${i}`} initial={{ scale: 0, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="rounded-full bg-white/15 px-4 py-1 text-[min(1.8vw,2.8vh)]" dir="auto">
+                    {n}
+                  </motion.span>
+                ))}
+              </AnimatePresence>
+            </div>
+          )}
         </div>
       )}
+      {s.status === "lobby" && <div className="text-[min(2.4vw,4vh)] text-white/70">{t("getReady")}</div>}
       {s.status === "paused" && <div className="text-[3vh] text-amber-300">{t("paused")}</div>}
     </div>
   );
 }
 
-function LiveView({ gameId, session: s, game, resolve, items }: StageProps) {
+const PATTERN_CYCLE_MS = 1400;
+
+/** A winning pattern drawn on a mini board; group patterns (e.g. any line) cycle through their shapes. */
+function PatternCard({ pattern, grid, free, count }: { pattern: Pattern; grid: { rows: number; cols: number }; free: number | null; count: number }) {
+  const t = useT();
+  const shapes = useMemo(() => expandPattern(pattern, grid), [pattern, grid]);
+  const [i, setI] = useState(0);
+  useEffect(() => {
+    if (shapes.length < 2) return;
+    const tm = setInterval(() => setI((x) => (x + 1) % shapes.length), PATTERN_CYCLE_MS);
+    return () => clearInterval(tm);
+  }, [shapes.length]);
+  const on = new Set(shapes[i % Math.max(1, shapes.length)] ?? []);
+  const size = count <= 2 ? "min(20vw,30vh)" : count <= 4 ? "min(13vw,22vh)" : "min(9vw,15vh)";
+  return (
+    <div className="flex flex-col items-center gap-[0.8vh]">
+      <div className="grid gap-[3%] rounded-xl bg-white/10 p-[4%]" style={{ width: size, height: size, gridTemplateColumns: `repeat(${grid.cols}, 1fr)` }}>
+        {Array.from({ length: grid.rows * grid.cols }, (_, c) => (
+          <div key={c} className={cn("flex items-center justify-center rounded-[18%] text-[0.7em] transition-colors duration-300", on.has(c) ? "bg-yellow-300 text-slate-900" : "bg-white/20 text-white/60")}>
+            {c === free ? "★" : null}
+          </div>
+        ))}
+      </div>
+      <div className="max-w-[22vw] text-[min(2vw,3.2vh)] font-semibold leading-tight" dir="auto">{patternLabel(t, pattern)}</div>
+    </div>
+  );
+}
+
+function LiveView({ gameId, sessionId, session: s, game, resolve, items, isOwner }: StageProps) {
   const t = useT();
   const now = useNow(250);
   const bag = useBagItems(gameId, s.sheetSlot, items);
   const drawCount = s.draws.length;
+  // Spin sound for each new draw (not for draws already made when the screen opened).
+  const heard = useRef(drawCount);
+  useEffect(() => {
+    if (drawCount > heard.current) playSound("spin");
+    heard.current = drawCount;
+  }, [drawCount]);
+  // The host's presentation clicker (PageDown) draws when the projector window has focus.
+  const drawing = useRef(false);
+  const bagEmpty = s.totalItems != null && drawCount >= s.totalItems;
+  const clickDraw = useCallback(() => {
+    if (drawing.current) return;
+    drawing.current = true;
+    void liveRound({ action: "draw", gameId, sessionId, expectedCount: drawCount })
+      .catch(() => undefined)
+      .finally(() => {
+        drawing.current = false;
+      });
+  }, [gameId, sessionId, drawCount]);
+  useClickerNext(isOwner && s.status === "live" && !bagEmpty, clickDraw);
   const last = s.draws[drawCount - 1];
   const [revealed, setRevealed] = useState<number>(drawCount);
   const drawn = useMemo(() => new Set(s.draws.slice(0, revealed).map((d) => d.itemId)), [s.draws, revealed]);
@@ -240,7 +376,7 @@ function LiveView({ gameId, session: s, game, resolve, items }: StageProps) {
 
 function Banner({ text }: { text: string }) {
   return (
-    <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 bg-slate-950/85 py-[3vh] text-center text-[min(4vw,7vh)] font-black text-yellow-300">{text}</div>
+    <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 bg-slate-900/90 py-[3vh] text-center text-[min(4vw,7vh)] font-black text-yellow-300">{text}</div>
   );
 }
 
@@ -248,7 +384,8 @@ function EndedView({ session: s, game }: StageProps) {
   const t = useT();
   return (
     <div className="flex h-full flex-col items-center justify-center gap-[3vh] p-[3vw] text-center">
-      <p className="text-[3vh] text-white/60" dir="auto">{game.title}</p>
+      <Logo game={game} className="max-h-[18vh] max-w-[40vw]" />
+      <p className="text-[3vh] text-white/70" dir="auto">{game.title}</p>
       <h1 className="text-[min(6vw,10vh)] font-black text-yellow-300">{t("roundEnded")}</h1>
       <div className="text-[min(3vw,5vh)]">
         {t("totalDraws")}: <b className="tabular-nums">{s.summary?.drawCount ?? s.draws.length}</b>
@@ -283,6 +420,9 @@ function WinOverlay({ gameId, session: s, grid, resolve, slotLabel }: { gameId: 
   }, [s.winners]);
   const current = queue[0];
   useEffect(() => {
+    if (current) playSound("win");
+  }, [current]);
+  useEffect(() => {
     if (!current) return;
     // A burst of winners (or a backlog) cycles faster so the room isn't kept waiting.
     const tm = setTimeout(() => setQueue((q) => q.slice(1)), queue.length > 2 ? WIN_SHOW_MS / 3 : WIN_SHOW_MS);
@@ -298,7 +438,7 @@ function WinOverlay({ gameId, session: s, grid, resolve, slotLabel }: { gameId: 
       {current && (
         <motion.div
           key={`${current.claimId}-${current.patternId}`}
-          className="absolute inset-0 z-30 flex cursor-pointer items-center justify-center gap-[4vw] bg-slate-950/95 p-[3vw]"
+          className={cn("absolute inset-0 z-30 flex cursor-pointer items-center justify-center gap-[4vw] p-[3vw]", OVERLAY_BG)}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -352,13 +492,22 @@ function ClaimScreen({ gameId, sessionId, session: s, grid, resolve, slotLabel }
   const drawnIds = useMemo(() => s.draws.map((d) => d.itemId), [s.draws]);
   const c = claim.data;
   const visible = !!c && c.status !== "valid";
+  // Buzzer when a claim on screen turns out not to be a bingo (once per claim).
+  const buzzed = useRef<string | null>(null);
+  const invalidId = visible && c.status === "invalid" ? c.id : null;
+  useEffect(() => {
+    if (invalidId && buzzed.current !== invalidId) {
+      buzzed.current = invalidId;
+      playSound("wrong");
+    }
+  }, [invalidId]);
 
   return (
     <AnimatePresence>
       {visible && (
         <motion.div
           key={c.id}
-          className="absolute inset-0 z-[25] flex items-center justify-center gap-[4vw] bg-slate-950/95 p-[3vw]"
+          className={cn("absolute inset-0 z-[25] flex items-center justify-center gap-[4vw] p-[3vw]", OVERLAY_BG)}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}

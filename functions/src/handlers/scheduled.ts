@@ -29,7 +29,7 @@ const IMAGE_FOLDER = /^(users\/[^/]+\/images\/[^/]+)\//;
 
 /**
  * Deletes image folders (users/{uid}/images/{id}/) older than a day that no item, free-space
- * content or print layout (background, info box) references, and export PDFs older than 7 days (backstop for the bucket lifecycle rule).
+ * content, print layout (background, info box) or game logo references, and export PDFs older than 7 days (backstop for the bucket lifecycle rule).
  */
 export async function cleanupUnreferencedImages(now = Date.now()): Promise<{ images: number; exports: number }> {
   const referenced = new Set<string>();
@@ -38,12 +38,13 @@ export async function cleanupUnreferencedImages(now = Date.now()): Promise<{ ima
     const p = d.get("storagePath");
     if (typeof p === "string") referenced.add(p);
   }
-  const games = await db().collection("games").select("settings", "printLayout").get();
+  const games = await db().collection("games").select("settings", "printLayout", "logo").get();
   for (const d of games.docs) {
     const g = d.data() as Partial<Game>;
     const p = g.settings?.freeSpace?.content?.storagePath;
     if (typeof p === "string") referenced.add(p);
     if (g.printLayout) for (const q of printLayoutImages(g.printLayout)) referenced.add(q);
+    if (typeof g.logo === "string") referenced.add(g.logo);
   }
 
   const b = bucket();

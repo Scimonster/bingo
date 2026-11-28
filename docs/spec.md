@@ -302,7 +302,7 @@ Each step notes whether the client writes directly or a Function (⚙️) does t
 - 
 **Print.** ⚙️ `exportSheetsPdf(gameId, fromSerial, toSerial)` renders one sheet per page using the print layout and returns a download URL. A paper self-mode game can stop here: players mark their printouts and no round is needed.
 - 
-**Start round.** ⚙️ `startRound(gameId, options)` takes medium, mode, slot (default: next unplayed), verification, patterns, sheet cap, auto-mark and on-win behaviour. It creates the session in `lobby`, shuffles every item that appears on any board into `private/drawState`, creates the join code, and creates a display token.
+**Start round.** ⚙️ `startRound(gameId, options)` takes medium, mode, slot (default: next unplayed), verification, patterns, sheet cap, auto-mark and on-win behaviour. It creates the session in `lobby`, shuffles every item that appears on any board into `private/drawState`, creates the join code, makes it the game's current round (the projector follows it) and saves its options to prefill the next round.
 - 
 **Join.** The player opens `/join/CODE` (or types it), signs in anonymously and enters a name. ⚙️ `joinRound(code, name)` creates the player and the membership.
 
@@ -355,7 +355,7 @@ Renders a serial range to a PDF in Storage, returns its URL |
 `startRound` |
 callable |
 host |
-Creates the round, draw bag, join code and display token |
+Creates the round, draw bag and join code |
 |
 `draw` |
 callable |
@@ -415,7 +415,7 @@ Verifies a sheet's board for this round's slot and records the claim |
 `redeemDisplayToken` |
 callable |
 display |
-Exchanges a display link token for a display membership |
+Exchanges a display link token for a game-wide display membership |
 |
 `admin` |
 callable |
@@ -577,8 +577,11 @@ Ended: winners and a thank-you.
 State |
 Shows |
 |
+Idle |
+Logo, title and heading, "the next round starts soon" (no round yet) |
+|
 Lobby |
-Title, large join code + QR, live player count |
+Title, heading and slot label, the winning patterns on mini boards (line groups cycle), and for digital rounds the join code + QR and live player count; paper rounds show the logo instead of the QR |
 |
 Live |
 Spinner and current item, grid of all items with drawn ones lit, last 5 draws, draw count, auto-draw countdown |
@@ -591,7 +594,7 @@ The claimed board with drawn items marked and any winning pattern lit, player na
 |
 Ended |
 Winners and total draws |
-The projector plays the spin when it sees a new draw; the result is already decided. It uses the Fullscreen API, Screen Wake Lock and a high-contrast theme.
+The projector belongs to the game, not a round: `/present/:gameId` follows the game's current round, so one display link works all evening. It plays the spin when it sees a new draw; the result is already decided. Sound effects (spin, applause on a win, buzzer on a rejected claim) play after the sound toggle is clicked once. A presentation clicker's Page Down draws (console, or the projector when the host opened it). It uses the Fullscreen API, Screen Wake Lock and a high-contrast theme.
 **Shared components**
 
 - 

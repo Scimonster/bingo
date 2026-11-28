@@ -8,10 +8,6 @@ import { db } from "../../lib/firebase";
 import { errorMessage, liveRound } from "../../lib/callables";
 import { clean, type GameDoc } from "./types";
 
-export function displayTokenKey(sessionId: string) {
-  return `bingo:displayToken:${sessionId}`;
-}
-
 function Segmented<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: { id: T; label: string; hint?: string }[]; onChange: (v: T) => void }) {
   return (
     <fieldset>
@@ -33,15 +29,17 @@ export function StartRoundDialog({ gameId, game, defaultSlot, playedSlots, onClo
   const navigate = useNavigate();
   const { settings, printLayout } = game;
   const grid = { rows: settings.rows, cols: settings.cols };
-  const [medium, setMedium] = useState<Medium>("paper");
-  const [mode, setMode] = useState<Mode>("central");
+  // Prefilled from the previous round's settings (saved on the game by the Functions).
+  const last = game.roundDefaults;
+  const [medium, setMedium] = useState<Medium>(last?.medium ?? "paper");
+  const [mode, setMode] = useState<Mode>(last?.mode ?? "central");
   const [slot, setSlot] = useState(defaultSlot);
-  const [verification, setVerification] = useState<Verification>("auto");
-  const [selected, setSelected] = useState<string[]>(["line"]);
-  const [boardsPerPlayer, setBoardsPerPlayer] = useState<number>(DEFAULTS.sheetsPerPlayer);
-  const [autoMark, setAutoMark] = useState(false);
-  const [onWin, setOnWin] = useState<OnWin>("continue");
-  const [interval, setIntervalSec] = useState<number>(DEFAULTS.autoDrawIntervalSec);
+  const [verification, setVerification] = useState<Verification>(last?.verification ?? "auto");
+  const [selected, setSelected] = useState<string[]>(last?.patternIds.length ? last.patternIds : ["line"]);
+  const [boardsPerPlayer, setBoardsPerPlayer] = useState<number>(last?.boardsPerPlayer ?? DEFAULTS.sheetsPerPlayer);
+  const [autoMark, setAutoMark] = useState(last?.autoMark ?? false);
+  const [onWin, setOnWin] = useState<OnWin>(last?.onWin ?? "continue");
+  const [interval, setIntervalSec] = useState<number>(last?.autoDrawIntervalSec ?? DEFAULTS.autoDrawIntervalSec);
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -87,11 +85,6 @@ export function StartRoundDialog({ gameId, game, defaultSlot, playedSlots, onClo
           autoDrawIntervalSec: interval,
         }),
       });
-      try {
-        sessionStorage.setItem(displayTokenKey(res.sessionId), res.displayToken);
-      } catch {
-        /* storage unavailable */
-      }
       navigate(`/games/${gameId}/rounds/${res.sessionId}`);
     } catch (e) {
       setError(errorMessage(e));

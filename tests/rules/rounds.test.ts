@@ -210,6 +210,14 @@ describe("players: read", () => {
     await assertFails(getDocs(collection(db(anon(env, DISPLAY)), `${S}/players`)));
   });
 
+  it("a game-wide display can read every round, its players and claims", async () => {
+    await seed(env, { [`${G}/members/${DISPLAY}`]: { sessions: {}, display: true } });
+    await assertSucceeds(getDoc(doc(db(anon(env, DISPLAY)), S)));
+    await assertSucceeds(getDocs(collection(db(anon(env, DISPLAY)), `${S}/players`)));
+    await assertSucceeds(getDocs(collection(db(anon(env, DISPLAY)), `${S}/claims`)));
+    await assertFails(getDoc(doc(db(anon(env, DISPLAY)), `${S}/private/display`)));
+  });
+
   it("strangers cannot read players", async () => {
     await assertFails(getDocs(collection(db(anon(env, STRANGER)), `${S}/players`)));
     await assertFails(getDoc(doc(db(host(env, OTHER_HOST)), paths.player(PLAYER))));

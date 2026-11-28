@@ -29,6 +29,7 @@ export async function cloneGameHandler(ctx: Ctx, data: unknown): Promise<CloneGa
     clonedFrom: gameId,
   } satisfies Partial<Record<keyof Game, unknown>>;
   if (game.customPatterns) copy.customPatterns = game.customPatterns;
+  if (game.logo) copy.logo = game.logo;
   const items = await ref.collection("items").get();
   const ops: BatchOp[] = [(b) => b.create(newRef, copy)];
   for (const it of items.docs) ops.push((b) => b.create(newRef.collection("items").doc(it.id), it.data()));
